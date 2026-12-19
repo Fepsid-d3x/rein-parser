@@ -1,16 +1,14 @@
-# SEIN_Parser
+# REIN_Parser
 
-[![VS Marketplace](https://img.shields.io/badge/Install%20from-VS%20Marketplace-blue?logo=visualstudiocode)](https://marketplace.visualstudio.com/) ![C++](https://img.shields.io/badge/C++-17-blue) ![C](https://img.shields.io/badge/C-11-blue) ![Python](https://img.shields.io/badge/Python-3.8+-yellow)
-
-[![DOCTEST](https://img.shields.io/badge/DOCTEST-v2.5.2-green)](sein_test.cxx)
+![C](https://img.shields.io/badge/C-11-blue) [![DOCTEST](https://img.shields.io/badge/DOCTEST-v2.5.2-green)](tests/)
 
 ---
 
-Однофайловый парсер конфигураций в стиле `.ini` для C++17 / C11 / Python.
+Однофайловый (single-header) парсер конфигураций в стиле `.ini` для C11.
 
-SEIN - это упрощённая и типизированная версия классического формата `.ini`. Вместо того чтобы каждый раз писать парсинг строк вручную, вы описываете секции и пары ключ/значение в файле `.sein` и загружаете их во время выполнения. Секции могут наследоваться друг от друга, значения могут ссылаться на переменные или другие ключи, и всё парсится один раз в типизированную форму. (`.sein` — это просто соглашение, подойдёт любой текстовый файл.)
+REIN (RabbitEngine INI) - это небольшая практичная версия классического формата `.ini`. Вместо того чтобы каждый раз писать парсинг строк вручную, вы описываете секции и пары ключ/значение в файле `.rein` и загружаете их во время выполнения. Секции могут наследоваться друг от друга, значения могут ссылаться на переменные или другие ключи, а типизированные геттеры приводят значения к нужному типу при чтении
 
-```sein
+```rein
 @set accent = "blue"
 
 [Player]
@@ -19,45 +17,36 @@ speed = 8.5
 color = ${accent}
 ```
 
-> Примечание: версия на C++ обновляется чаще всего и является самой стабильной из трёх.
-
 ---
 
 ## Возможности
 
 - **Секции** - `[SectionName]`, включая **наследование** через `[Child : [Parent]]`
-- **Типизированные значения** - парсятся один раз в `Int`, `Float`, `String` или `Array`; геттеры сразу работают с хранимым типом
-- **Переменные** — `@set VAR = value` и подстановка через `${Section.key}` или `${VAR}`
+- **Типизированные геттеры** - значения хранятся как строки; `rein_get_int / float / bool` и геттеры массивов приводят тип при чтении и возвращают ваше значение по умолчанию, если значения нет или его не удалось разобрать
+- **Переменные** - `@set VAR = value` и подстановка через `${Section.key}` или `${VAR}`
 - **Доступ к системным переменным окружения** - `${SYSENV:VAR}` всегда читает из ОС, а не из `@set`
 - **`@include`** - разбиение конфига на несколько файлов (рекурсивно, с ограничением глубины)
-- **Подключи** - `key[subkey] = value` с отдельными геттерами
+- **Подключи** - `key[subkey] = value` и многоуровневые `key[a][b] = value` с отдельными геттерами
 - **Многострочные значения** - продолжение через завершающий `\` или raw-блоки через `"R( ... )R"`
-- **Асинхронный парсинг** - загрузка в фоновом потоке с флагом `usage_async`
-- **API для записи** - программное создание и редактирование конфигов (во всех трёх языках)
-- **Без зависимостей** - чтение через mmap, никаких внешних библиотек
+- **Escape-последовательности** - `\"` `\\` `\n` `\t` `\r` `\xHH` в значениях с кавычками, `$$` для литерального `$`
+- **Асинхронный парсинг** - загрузка в фоновом потоке с флагом `usage_async` (pthreads / потоки Win32)
+- **API для записи** - программное создание, загрузка и редактирование конфигов
+- **Без лимитов на размер** - секции, ключи, значения и строки растут по мере необходимости; строки хранятся в одной арене и освобождаются разом
+- **Без зависимостей** - чтение через mmap, только C11 и стандартная библиотека
 
 ---
 
 ## Установка
 
-**C++** - подключите заголовок и компилируйте с C++17:
-
-```cpp
-#include "sein.hpp"
-using namespace fd::sein;
-```
-
-**C** - определите макрос реализации один раз, подключите заголовок и слинкуйте pthreads:
+Определите макрос реализации ровно в **одном** `.c` файле и подключите заголовок. В остальных местах просто подключайте его. На Unix слинкуйте pthreads (`-pthread`).
 
 ```c
-#define SEIN_IMPLEMENTATION
-#include "sein.h"
+#define REIN_IMPLEMENTATION
+#include "rein.h"
 ```
 
-**Python** - просто импортируйте:
-
-```python
-import sein
+```sh
+cc -std=c11 -pthread main.c -o app
 ```
 
 ---
@@ -66,51 +55,102 @@ import sein
 
 ### Загрузка файла
 
-```cpp
-auto result = parse_sein("example.sein");
-auto& cfg = result.data;
-```
+`rein_alloc` возвращает обнулённый конфиг (или `NULL`, если не хватило памяти), `rein_parse` заполняет его (при ошибке, в том числе нехватке памяти, возвращает `0`), `rein_destroy` освобождает память. Строки, возвращаемые `rein_get`, `rein_get_subkey` и `rein_get_subkey_multi`, указывают внутрь конфига и действительны до `rein_destroy` / `rein_free` (или до следующего `rein_parse` для того же конфига - он сбрасывает старое содержимое).
 
-```python
-result = sein.parse_sein("example.sein")
-cfg = result.data
+Конфиг можно держать и на стеке или внутри своей структуры: обнулите его (`rein_config_t cfg = {0};`) и освобождайте через `rein_free(&cfg)`.
+
+```c
+rein_config_t *cfg = rein_alloc();
+
+if (!cfg) return;
+
+if (!rein_parse(cfg, "example.rein", false))
+{
+    printf("failed to parse example.rein\n");
+    rein_destroy(cfg);
+    return;
+}
+
+// ... чтение значений ... //
+
+rein_destroy(cfg);
 ```
 
 ### Чтение значений
 
 Прямые запросы с безопасным значением по умолчанию при отсутствии ключа:
 
-```cpp
-std::string name = get_value(cfg, "App", "name", "unknown");
-int    port      = get_int(cfg, "Server", "port", 8080);
-float  timeout   = get_float(cfg, "Server", "timeout", 5.0f);
-bool   debug     = get_bool(cfg, "App", "debug", false);
+```c
+const char *name = rein_get(cfg, "App", "name", "unknown");
+int    port      = rein_get_int(cfg, "Server", "port", 8080);
+float  timeout   = rein_get_float(cfg, "Server", "timeout", 5.0f);
+int    debug     = rein_get_bool(cfg, "App", "debug", 0);   // true / yes / 1, false / no / 0
 ```
 
-```python
-name    = sein.get_value(cfg, "App", "name", "unknown")
-port    = sein.get_int(cfg, "Server", "port", 8080)
-timeout = sein.get_float(cfg, "Server", "timeout", 5.0)
-debug   = sein.get_bool(cfg, "App", "debug", False)
+Геттеры массивов разбивают значение по разделителю. Одиночное значение, например `port = 9000`, - это просто массив из одного элемента.
+
+Числовые геттеры пишут в предоставленный вами буфер (не больше `max_out` элементов) и возвращают количество прочитанных:
+
+```c
+float backoff[8];
+int n = rein_get_float_array(cfg, "Server", "backoff_times", ';', backoff, 8);
 ```
 
-Значения хранятся один раз как типизированный `SeinValue`, поэтому геттеры массивов одинаково работают и с одиночным значением, и с перечислением через точку с запятой.
+`rein_get_array` возвращает `char **`, завершённый `NULL` (один блок `malloc`); каждый элемент обрезан по краям от пробелов, пустые элементы отбрасываются. Если вернуть нечего, результат - `NULL`. Освобождайте через `rein_array_free`:
 
-```cpp
-std::vector<float> backoff = get_float_array(cfg, "Server", "backoff_times", ';');
+```c
+int t = 0;
+char **tags = rein_get_array(cfg, "App", "tags", ';', &t);
+for (int i = 0; i < t; ++i)
+    puts(tags[i]);
+rein_array_free(tags);
 ```
+
+### Комментарии и кавычки
+
+`#` начинает комментарий, поэтому значения, содержащие `#` (например, hex-цвета), **нужно брать в кавычки**:
+
+```rein
+accent = "#89b4fa"     # сохранится
+broken = #89b4fa       # значение пустое - всё после # считается комментарием
+```
+
+### Escape-последовательности
+
+Внутри значения в двойных кавычках раскрываются такие последовательности:
+
+| Escape | Результат |
+|---|---|
+| `\"` | двойная кавычка (она **не** закрывает строку и не начинает комментарий) |
+| `\\` | обратный слеш |
+| `\n` `\t` `\r` | перевод строки, табуляция, возврат каретки |
+| `\xHH` | байт с шестнадцатеричным значением `HH` (две цифры, не `00`), например `\x1b` для ESC |
+
+```rein
+title  = "say \"hi\" # not a comment"
+path   = "C:\\Games\\Rein\\"          # C:\Games\Rein\
+banner = "line 1\nline 2"
+```
+
+Всё остальное после обратного слеша escape-последовательностью не является и остаётся как есть, так что `"C:\dir\file"` читается так, как написано.
+
+- **В значениях без кавычек и в raw-блоках escape-последовательностей нет.** Обратный слеш там обычный символ (`a = C:\temp\new` читается буквально), кроме завершающего `\` в строке без кавычек, который продолжает значение на следующей строке. Если нужен текст с множеством слешей без какого-либо экранирования, берите raw-блок `"R( ... )R"`.
+- **`$$` - это литеральный `$`** в значениях любого вида, в том числе без кавычек и в raw-блоках: `$${HOME}` читается как текст `${HOME}` и не раскрывается.
+- Подставленные переменные вставляются как есть: если значение `${VAR}` содержит `\n` или `$$`, оно повторно не раскодируется.
+
+> **При обновлении со старой версии:** значения в кавычках раньше читались буквально. Теперь `"C:\new"` содержит перевод строки, а `$$` раньше были двумя знаками доллара. Пишите `"C:\\new"`, используйте raw-блок или уберите кавычки. Значение вида `"C:\dir\"` (закрывающая кавычка сразу после слеша) по-прежнему читается как раньше, но лучше писать `"C:\\dir\\"`.
 
 ### Переменные, include и переменные окружения
 
-`colors.sein`:
-```sein
+`colors.rein`:
+```rein
 [Colors]
 red = 225; 0; 0; 1
 ```
 
-`example.sein`:
-```sein
-@include "colors.sein"
+`example.rein`:
+```rein
+@include "colors.rein"     # путь отсчитывается от каталога включающего файла
 
 @set PROJECT_NAME = "My Awesome App"
 @set VERSION      = 1.4.2
@@ -120,15 +160,19 @@ name       = ${PROJECT_NAME}
 full_name  = ${PROJECT_NAME} v${VERSION}
 color_name = ${Colors.red}
 
-# ${SYSENV:HOME} всегда читается из ОС — никогда из @set //
+# ${SYSENV:HOME} всегда читается из ОС - никогда из @set
 home_dir   = ${SYSENV:HOME}
 ```
 
+`${VAR}` сначала смотрит в `@set`, затем в окружение ОС. `${Section.key}` видит только ключи, разобранные выше по файлу (ключи, унаследованные от родителя, учитываются). Секцию от ключа отделяет **последняя** точка: `${a.b.key}` читает `key` из секции `a.b`. Неизвестная переменная раскрывается в пустую строку и выводит предупреждение в `stderr`.
+
+Пути в `@include` считаются от включающего файла; абсолютные пути используются как есть. Если включённый файл не открылся, `rein_parse` возвращает `0` (остальное содержимое всё равно загружается). UTF-8 BOM в начале файла игнорируется. Длина строк не ограничена.
+
 ### Наследование секций
 
-Дочерняя секция получает все ключи от родителя и переопределяет только нужное:
+Дочерняя секция получает все ключи от родителя и переопределяет только нужное. Цепочки (`A <- B <- C`) работают при любом порядке объявления; циклы и неизвестные родители выводятся в `stderr` и игнорируются:
 
-```sein
+```rein
 [Character]
 name   = none
 health = 100
@@ -144,142 +188,171 @@ name   = Goblin
 health = 40
 ```
 
-```cpp
-int player_health = get_int(cfg, "Player", "health", 0);    // 100 (унаследовано)   //
-float player_speed = get_float(cfg, "Player", "speed", 0); // 8.5 (переопределено) //
+```c
+int   player_health = rein_get_int(cfg, "Player", "health", 0);     // 100 (унаследовано)
+float player_speed  = rein_get_float(cfg, "Player", "speed", 0);    // 8.5 (переопределено)
 ```
 
 ### Подключи
 
 Удобно для группировки данных, например, кадров анимации:
 
-```sein
+```rein
 [Animation]
 animation["idle"] = 0; 64; 4; 16; 16; true
 animation["run"]  = 0; 16; 6; 16; 16; true
+
+[Stats]
+hero[warrior][hp] = 120
 ```
 
-```cpp
-std::string idle = get_subkey(cfg, "Animation", "animation", "idle", "");
-auto frames      = get_subkeys(cfg, "Animation", "animation");
+```c
+const char *idle = rein_get_subkey(cfg, "Animation", "animation", "idle", "");
+
+int    count = 0;
+char **names = rein_get_subkeys(cfg, "Animation", "animation", &count);   // "idle", "run"
+// ... используйте names[0 .. count-1] ... //
+rein_array_free(names);
+
+// многоуровневый: hero[warrior][hp] //
+const char *levels[] = { "warrior", "hp" };
+const char *hp = rein_get_subkey_multi(cfg, "Stats", "hero", levels, 2, "0");
 ```
+
+Кавычки вокруг подключа необязательны - `animation["idle"]` и `animation[idle]` это один и тот же ключ. `rein_get_subkeys` возвращает уникальные подключи первого уровня (массив, завершённый `NULL`; владение как у `rein_get_array`): и `hero[warrior][hp]`, и `hero[warrior][mp]` дают `warrior`.
 
 ### Асинхронная загрузка
 
-```cpp
-auto result = parse_sein("big_config.sein", /*usage_async=*/true);
+```c
+rein_config_t *cfg = rein_alloc();
+rein_parse(cfg, "big_config.rein", true);   // возвращается сразу
 
 init_renderer();
 load_textures();
 
-result.wait();
-auto& cfg = result.data;
+if (!rein_wait(cfg)) puts("load failed");   // ждём окончания парсинга
+int w = rein_get_int(cfg, "Window", "width", 1280);
+
+rein_destroy(cfg);
 ```
 
-Проверка без блокировки:
-
-```cpp
-if (result.done()) {
-    // парсинг завершён //
-}
-```
+Всегда вызывайте `rein_wait` перед чтением значений. Его безопасно вызывать после синхронного парсинга и безопасно вызывать повторно; он возвращает `1`, если парсинг удался, и `0`, если нет (сам `rein_parse` при `usage_async` сообщает только о том, что поток запущен). `rein_destroy` сам дожидается идущего парсинга.
 
 ### API для записи (Writer)
 
 Создание конфига с нуля и сохранение:
 
-```cpp
-auto doc = doc_create_new_config("generated.sein");
+```c
+rein_document_t *doc = rein_doc_create_new_config("generated.rein", false);
+if (!doc) return;
 
-doc_add_header_comment(doc, "auto-generated config");
-doc_add_global_var(doc, "VERSION", "1.0.0");
-doc_add_section(doc, "App", "");
-doc_add_value(doc, "App", "name", "My App", "");
-doc_add_value(doc, "App", "version", "${VERSION}", "");
+rein_doc_add_comment(doc, "auto-generated config");
+rein_doc_add_global_var(doc, "VERSION", "1.0.0", "");
+rein_doc_add_section(doc, "App", "");
+rein_doc_add_value(doc, "App", "name", "My App", "");
+rein_doc_add_value(doc, "App", "version", "${VERSION}", "");
 
-doc_save_config(doc);
+rein_doc_save(doc);
+rein_doc_free(doc);
 ```
 
-```python
-doc = sein.create_new_config("generated.sein")
+Последний аргумент функций `add_*` - необязательный комментарий в конце строки (`""` или `NULL`, если не нужен). Функции `add_*` / `remove_*` ничего не возвращают; при нехватке памяти они печатают сообщение в `stderr` и оставляют документ без изменений. Значения с пробелами, `#` или `=` берутся в кавычки автоматически.
 
-sein.add_header_comment(doc, "auto-generated config")
-sein.add_global_var(doc, "VERSION", "1.0.0")
-sein.add_section(doc, "App")
-sein.add_value(doc, "App", "name", "My App")
-sein.add_value(doc, "App", "version", "${VERSION}")
-
-sein.save_config(doc)
-```
-
-Можно также загрузить существующий файл как документ (`doc_load_as_document`), отредактировать и сохранить.
+Можно также загрузить существующий файл через `rein_doc_load`, отредактировать его (`rein_doc_remove_value` / `rein_doc_remove_section`) и сохранить через `rein_doc_save` или `rein_doc_save_as`. `rein_doc_load` заполняет `rein_document_t`, который либо обнулён (`rein_document_t doc = {0};`), либо подготовлен через `rein_doc_init`, и заменяет его прежнее содержимое. Такой документ освобождается через `rein_doc_clear` (`rein_doc_free` - для документов из `rein_doc_create_new_config`). Загрузка сохраняет только комментарии и пустые строки в шапке файла - комментарии в конце строк значений и секций теряются. Он понимает строки с продолжением, raw-блоки, `[Child : [Parent]]` и ключи неявной секции `Default`; `@set` / `@include` после первой секции при сохранении переносятся выше неё (выводится предупреждение). Значения при необходимости берутся в кавычки и экранируются (`\"`, `\\`, `\n`, `\t`, `\r`, `\xHH`), так что **любой текст записывается и читается без искажений**; `${...}` в значении остаётся рабочей подстановкой - для литерального знака доллара пишите `$$`. Сохранение **атомарное**: файл пишется во временный файл рядом с целевым (`<file>.tmp.<pid>.<n>`), сбрасывается на диск и переименовывается поверх целевого, поэтому неудачное или прерванное сохранение оставляет старый файл нетронутым. Символические ссылки разыменовываются, права существующего файла сохраняются.
 
 ---
 
 ## Справочник API
 
-### C++ (`sein.hpp`, `-std=c++17`)
+Все функции находятся в `rein.h`. Определите `REIN_IMPLEMENTATION` в одной единице трансляции и слинкуйте `-pthread` на Unix.
+
+### Чтение
 
 | Функция | Возвращает |
 |---|---|
-| `parse_sein(path, usage_async=false)` | `SeinResult` |
-| `result.data` / `result.wait()` / `result.done()` | `Config` / — / `bool` |
-| `get_value_ptr / get_value / get_int / get_float / get_bool` | `SeinValue* / string / int / float / bool` |
-| `get_array / get_int_array / get_float_array` | `vector<...>` |
-| `get_subkey / get_subkey_view / get_subkeys` | `string / string_view / vector<string>` |
+| `rein_alloc()` / `rein_destroy(cfg)` | выделить (`NULL` при нехватке памяти) / освободить `rein_config_t` |
+| `rein_free(cfg)` | освободить всё, чем владеет конфиг, и сбросить его в пустое состояние (для обнулённых конфигов на стеке); дожидается идущего асинхронного парсинга |
+| `rein_parse(cfg, path, usage_async)` | `1` при успехе, `0` при ошибке (при `usage_async`: `1`, как только поток запущен) |
+| `rein_wait(cfg)` | блокируется до конца асинхронного парсинга; `1` - парсинг удался, `0` - ошибка |
+| `rein_get(cfg, section, key, fallback)` | `const char *` |
+| `rein_get_int / rein_get_float / rein_get_bool` | `int / float / int` (fallback, если значения нет или оно не разбирается; `rein_get_bool` не зависит от регистра) |
+| `rein_get_array(cfg, section, key, delim, &count)` | `char **`, завершён `NULL`, `NULL` если пусто; освобождать через `rein_array_free` |
+| `rein_array_free(arr)` | освободить массив из `rein_get_array` / `rein_get_subkeys` |
+| `rein_get_int_array / rein_get_float_array(cfg, section, key, delim, out, max_out)` | количество элементов, `out` - ваш буфер `int* / float*` |
+| `rein_get_subkey(cfg, section, key, subkey, fallback)` | `const char *` |
+| `rein_get_subkeys(cfg, section, key, &count)` | `char **` подключей первого уровня, `NULL` если их нет; освобождать через `rein_array_free` |
+| `rein_get_subkey_multi(cfg, section, key, levels, level_count, fallback)` | `const char *` |
 
-Writer (префикс `doc_`): `doc_create_new_config`, `doc_add_header_comment`, `doc_add_blank_line`, `doc_add_include`, `doc_add_global_var`, `doc_add_section`, `doc_add_value`, `doc_add_subkey_value`, `doc_remove_value`, `doc_remove_subkey_value`, `doc_remove_section`, `doc_save_config`, `doc_load_as_document`.
+### Запись (Writer)
 
-### C (`sein.h`, `#define SEIN_IMPLEMENTATION`, `-lpthread`)
-
-| Функция | Возвращает |
+| Функция | Назначение |
 |---|---|
-| `sein_alloc / sein_parse / sein_wait / sein_destroy` | управление жизненным циклом |
-| `sein_get / sein_get_int / sein_get_float / sein_get_bool` | скалярные геттеры |
-| `sein_get_array / sein_get_int_array / sein_get_float_array` | геттеры массивов (возвращают количество) |
-| `sein_get_subkey / sein_get_subkeys` | геттеры подключи |
+| `rein_doc_create_new_config(path, usage_async)` | выделить новый документ в куче |
+| `rein_doc_init(doc, path)` | инициализировать документ, выделенный вами самостоятельно (на стеке или в своей структуре) |
+| `rein_doc_clear(doc)` | освободить всё, чем владеет документ, и сбросить его в пустое состояние |
+| `rein_doc_add_comment / rein_doc_add_blank` | комментарий в шапке / пустая строка |
+| `rein_doc_add_include(doc, path, comment)` | `@include "path"` |
+| `rein_doc_add_global_var(doc, name, value, comment)` | `@set name = value` |
+| `rein_doc_add_section(doc, name, comment)` | `[name]` |
+| `rein_doc_add_value(doc, section, key, value, comment)` | `key = value` (перезаписывает существующий ключ) |
+| `rein_doc_add_subkey_value / rein_doc_add_subkey_multi_value` | `key[sub] = value` / `key[a][b] = value` |
+| `rein_doc_remove_value / rein_doc_remove_subkey_value / rein_doc_remove_section` | удаление |
+| `rein_doc_set_section_parent(doc, section, parent)` | записать секцию как `[section : [parent]]` |
+| `rein_doc_save(doc)` / `rein_doc_save_as(doc, path)` | запись в файл, `1` при успехе |
+| `rein_doc_load(doc, path)` | загрузить существующий файл для редактирования |
+| `rein_doc_free(doc)` | `rein_doc_clear` + `free`, для документов из `rein_doc_create_new_config` |
 
-Writer: `create_new_config`, `sein_doc_add_comment`, `sein_doc_add_blank`, `sein_doc_add_include`, `sein_doc_add_global_var`, `sein_doc_add_section`, `sein_doc_add_value`, `sein_doc_add_subkey_value`, `sein_doc_remove_value`, `sein_doc_remove_subkey_value`, `sein_doc_remove_section`, `sein_doc_save`, `sein_doc_free`, `sein_doc_load`.
+### Память и ограничения
 
-### Python (`import sein`)
+Фиксированных лимитов ёмкости нет: количество секций, ключей и переменных, а также длина ключей, значений и строк ограничены только доступной памятью. Разобранные строки лежат в одной арене (только добавление), поэтому указатели, которые вернули геттеры, не сдвигаются, пока жив конфиг. Если выделение памяти не удалось, `rein_parse` возвращает `0` (а `rein_alloc` - `NULL`).
 
-| Функция | Возвращает |
-|---|---|
-| `parse_sein(path, usage_async=False)` | `SeinResult` |
-| `get_value_ptr / get_value / get_int / get_float / get_bool` | `SeinValue \| None / str / int / float / bool` |
-| `get_array / get_int_array / get_float_array` | `list[...]` |
-| `get_subkey / get_subkeys` | `str / list[str]` |
+Единственные настройки - макросы времени компиляции, которые можно определить до подключения `rein.h`:
 
-Каждый `SeinValue` также имеет методы `.as_int()`, `.as_float()`, `.as_bool()`, `.as_str()`.
+| Макрос | По умолчанию | Смысл |
+|---|---|---|
+| `REIN_MAX_INCLUDE_DEPTH` | 8 | максимальная вложенность `@include` (защита от циклов) |
+| `REIN_ARENA_CHUNK` | 16384 | шаг роста арены в байтах (не ограничивает размер строки) |
 
-Writer: `create_new_config`, `add_header_comment`, `add_blank_line`, `add_include`, `add_global_var`, `add_section`, `add_value`, `add_subkey_value`, `remove_value`, `remove_subkey_value`, `remove_section`, `save_config`, `load_as_document`.
+Полностью разобранный конфиг доступен только для чтения: после `rein_wait` геттеры можно вызывать из нескольких потоков одновременно.
+
+---
+
+## Тесты
+
+Тесты написаны на [doctest](https://github.com/doctest/doctest). Реализация на C11 компилируется отдельным C-файлом, а тестовые случаи - C++ файлы, вызывающие публичное API. Запускайте из корня проекта:
+
+```sh
+cc  -std=c11   -c tests/rein_impl.c -o rein_impl.o
+c++ -std=c++17 -pthread tests/test_*.cxx rein_impl.o -o rein_tests
+./rein_tests
+```
+
+Чтобы прогнать тесты под AddressSanitizer / UBSan (для ThreadSanitizer - `-fsanitize=thread`), соберите оба объектных файла с этим флагом:
+
+```sh
+cc  -std=c11   -g -fsanitize=address,undefined -c tests/rein_impl.c -o rein_impl.o
+c++ -std=c++17 -g -fsanitize=address,undefined -pthread tests/test_*.cxx rein_impl.o -o rein_tests
+./rein_tests
+```
 
 ---
 
 ## Производительность
 
-Благодаря чтению через mmap (zero-copy), `std::from_chars` и минимальному количеству аллокаций парсер SEIN работает очень быстро — особенно в версиях на C/C++. На небольших конфигах скорость сравнима с классическими INI-парсерами, а на больших файлах с множеством `@include` mmap даёт заметное преимущество.
+Благодаря чтению через mmap (zero-copy) и арене для строк и хеш-индексу секций парсер REIN работает очень быстро. На небольших конфигах скорость сравнима с классическими INI-парсерами, а на больших файлах с множеством `@include` mmap даёт заметное преимущество по сравнению с подходами, читающими весь файл в память.
 
 ---
 
-## Где SEIN особенно полезен
+## Где REIN особенно полезен
 
 - Когда важны минимальный размер и отсутствие зависимостей
-- В игровых движках и инструментах (ядро на C++ + скрипты на Python)
+- В игровых движках и инструментах на C
 - Когда конфиг нужно разбивать на несколько файлов (`@include`)
 - Для пресетов через наследование секций
-- Когда нужен единый формат конфигурации для нескольких языков
 
-## Где SEIN уступает
+## Где REIN уступает
 
 - Нет встроенной поддержки datetime
-- Ограниченная поддержка глубокого вложенности (лучше использовать dot-секции)
+- Ограниченная поддержка глубокой вложенности (лучше использовать dot-секции)
 - Нет встроенной валидации схемы
-
----
-
-**Расширение для VSCode**
-
-```
-ext install Fepsid.sein-language-support
-```
+- Значения хранятся как строки и приводятся к типу при чтении
