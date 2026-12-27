@@ -145,8 +145,16 @@ extern "C"
         rein_hmap_t map;
     } rein_section_t;
 
+    // optional @include hook: write the file to open into `out`, return 0 to reject //
+    typedef int (*rein_include_resolver_t)(const char *base_dir,
+                                           const char *include,
+                                           char *out,
+                                           size_t out_cap);
+
     typedef struct rein_config_t
     {
+        // kept across rein_parse() / rein_free(); NULL = plain filesystem paths //
+        rein_include_resolver_t include_resolver;
         rein_arena_t arena;
         rein_section_t **sections;
         int section_count;
@@ -1373,23 +1381,44 @@ extern "C"
             {
                 char *inc = rein__trim_inplace(clean + 8);
                 inc = rein__strip_quotes(inc);
-                // absolute include paths are used as they are, others are relative to this file //
-                bool is_abs = inc[0] == '/';
-#ifdef _WIN32
-                if (inc[0] == '\\' || (isalpha((unsigned char)inc[0]) && inc[1] == ':'))
-                    is_abs = true;
-#endif
-                size_t bl = is_abs ? 0 : strlen(base_dir);
-                size_t il = strlen(inc);
-                char *inc_path = (char *)malloc(bl + il + 1);
-                if (!inc_path)
+                char *inc_path = NULL;
+                if (cfg->include_resolver)
                 {
-                    cfg->oom = true;
-                    ok = 0;
-                    break;
+                    char resolved[4096];
+                    if (!cfg->include_resolver(base_dir, inc, resolved, sizeof(resolved)))
+                    {
+                        fprintf(stderr, "rein parser: @include rejected: %s\n", inc);
+                        ok = 0;
+                        continue;
+                    }
+                    inc_path = rein__dup(resolved);
+                    if (!inc_path)
+                    {
+                        cfg->oom = true;
+                        ok = 0;
+                        break;
+                    }
                 }
-                memcpy(inc_path, base_dir, bl);
-                memcpy(inc_path + bl, inc, il + 1);
+                else
+                {
+                    // absolute include paths are used as they are, others are relative to this file //
+                    bool is_abs = inc[0] == '/';
+    #ifdef _WIN32
+                    if (inc[0] == '\\' || (isalpha((unsigned char)inc[0]) && inc[1] == ':'))
+                        is_abs = true;
+    #endif
+                    size_t bl = is_abs ? 0 : strlen(base_dir);
+                    size_t il = strlen(inc);
+                    inc_path = (char *)malloc(bl + il + 1);
+                    if (!inc_path)
+                    {
+                        cfg->oom = true;
+                        ok = 0;
+                        break;
+                    }
+                    memcpy(inc_path, base_dir, bl);
+                    memcpy(inc_path + bl, inc, il + 1);
+                }
                 if (!rein__parse_file(cfg, inc_path, depth + 1))
                     ok = 0;
                 free(inc_path);
@@ -1659,7 +1688,9 @@ extern "C"
         free(cfg->section_map.slots);
         rein__release_section(&cfg->vars);
         rein__arena_free(&cfg->arena);
+        rein_include_resolver_t resolver = cfg->include_resolver;
         memset(cfg, 0, sizeof(*cfg));
+        cfg->include_resolver = resolver;
     }
 
     rein_config_t *rein_alloc(void)
