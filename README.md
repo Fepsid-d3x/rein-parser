@@ -1,6 +1,6 @@
 # REIN_Parser
 
-![C](https://img.shields.io/badge/C-11-blue) [![DOCTEST](https://img.shields.io/badge/DOCTEST-v2.5.2-green)](tests/)
+![C](https://img.shields.io/badge/C-11-blue) [![CLUT](https://img.shields.io/badge/tests-CLUT-green)](tests/)
 
 ---
 
@@ -319,20 +319,25 @@ A fully parsed config is read-only: after `rein_wait` the getters can be called 
 
 ## Tests
 
-Tests use [doctest](https://github.com/doctest/doctest). The C11 implementation is compiled as a separate C file, the test cases are C++ files that call the public API. Run from the project root:
+Tests use [CLUT](tests/clut.h), a single-header C testing library (bundled in `tests/`), so the whole test suite is plain C11 and needs only a C compiler and a POSIX system. Run from the project root:
 
 ```sh
-cc  -std=c11   -c tests/rein_impl.c -o rein_impl.o
-c++ -std=c++17 -pthread tests/test_*.cxx rein_impl.o -o rein_tests
+cc -std=c11 -D_XOPEN_SOURCE=700 -pthread tests/rein_impl.c tests/test_*.c -o rein_tests
 ./rein_tests
 ```
 
-To run the tests under AddressSanitizer / UBSanitizer (ThreadSanitizer: use `-fsanitize=thread` instead), build both objects with the flag:
+To run the tests under AddressSanitizer / UBSanitizer (ThreadSanitizer: use `-fsanitize=thread` instead), add the flag:
 
 ```sh
-cc  -std=c11   -g -fsanitize=address,undefined -c tests/rein_impl.c -o rein_impl.o
-c++ -std=c++17 -g -fsanitize=address,undefined -pthread tests/test_*.cxx rein_impl.o -o rein_tests
+cc -std=c11 -D_XOPEN_SOURCE=700 -g -fsanitize=address,undefined -pthread tests/rein_impl.c tests/test_*.c -o rein_tests
 ./rein_tests
+```
+
+Or use the script (`--asan`, `--tsan`; a substring after `--` selects tests by name):
+
+```sh
+tests/build_tests.sh
+tests/build_tests.sh --asan -- include
 ```
 
 ---

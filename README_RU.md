@@ -1,6 +1,6 @@
 # REIN_Parser
 
-![C](https://img.shields.io/badge/C-11-blue) [![DOCTEST](https://img.shields.io/badge/DOCTEST-v2.5.2-green)](tests/)
+![C](https://img.shields.io/badge/C-11-blue) [![CLUT](https://img.shields.io/badge/tests-CLUT-green)](tests/)
 
 ---
 
@@ -319,20 +319,25 @@ rein_doc_free(doc);
 
 ## Тесты
 
-Тесты написаны на [doctest](https://github.com/doctest/doctest). Реализация на C11 компилируется отдельным C-файлом, а тестовые случаи - C++ файлы, вызывающие публичное API. Запускайте из корня проекта:
+Тесты написаны на [CLUT](tests/clut.h) - однозаголовочной библиотеке тестирования на C (лежит в `tests/`), поэтому весь набор тестов написан на чистом C11: нужны только компилятор C и POSIX-система. Запускайте из корня проекта:
 
 ```sh
-cc  -std=c11   -c tests/rein_impl.c -o rein_impl.o
-c++ -std=c++17 -pthread tests/test_*.cxx rein_impl.o -o rein_tests
+cc -std=c11 -D_XOPEN_SOURCE=700 -pthread tests/rein_impl.c tests/test_*.c -o rein_tests
 ./rein_tests
 ```
 
-Чтобы прогнать тесты под AddressSanitizer / UBSan (для ThreadSanitizer - `-fsanitize=thread`), соберите оба объектных файла с этим флагом:
+Чтобы прогнать тесты под AddressSanitizer / UBSan (для ThreadSanitizer - `-fsanitize=thread`), добавьте этот флаг:
 
 ```sh
-cc  -std=c11   -g -fsanitize=address,undefined -c tests/rein_impl.c -o rein_impl.o
-c++ -std=c++17 -g -fsanitize=address,undefined -pthread tests/test_*.cxx rein_impl.o -o rein_tests
+cc -std=c11 -D_XOPEN_SOURCE=700 -g -fsanitize=address,undefined -pthread tests/rein_impl.c tests/test_*.c -o rein_tests
 ./rein_tests
+```
+
+Или скрипт (`--asan`, `--tsan`; подстрока после `--` выбирает тесты по имени):
+
+```sh
+tests/build_tests.sh
+tests/build_tests.sh --asan -- include
 ```
 
 ---
