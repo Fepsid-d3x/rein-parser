@@ -1,10 +1,12 @@
-#pragma once
-#include "../rein.h"
+#ifndef REIN_TEST_UTIL_H
+#define REIN_TEST_UTIL_H
 
-#include <cstdio>
-#include <cstdlib>
-#include <string>
-#include <vector>
+#include "../rein.h"
+#include "clut.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -13,102 +15,68 @@
 #define REIN_TEST_DIR "tests"
 #endif
 
-struct rein_fixture
+CLUT_HOOK_PROTOTYPE(cleanup, after_each);
+
+#define SUITE_START()                                                                              \
+    do                                                                                             \
+    {                                                                                              \
+        SUITE_BEGIN();                                                                             \
+        USE_HOOK_AFTER_EACH(cleanup);                                                              \
+    } while (0)
+
+int test_selected(const char *name);
+#define RUN(name)                                                                                  \
+    do                                                                                             \
+    {                                                                                              \
+        if (test_selected(#name))                                                                  \
+            RUN_TEST(name);                                                                        \
+    } while (0)
+
+void *tmp_alloc(size_t size);
+char *str_fmt(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+typedef struct
 {
-    std::string dir;
-    std::vector<std::string> files;
-    std::vector<std::string> dirs;
+    char *data;
+    size_t len;
+    size_t cap;
+} text_t;
 
-    rein_fixture()
-    {
-        char tpl[] = "/tmp/rein_test_XXXXXX";
-        dir = mkdtemp(tpl);
-    }
+void text_add(text_t *t, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
-    ~rein_fixture()
-    {
-        for (auto &f : files)
-            std::remove(f.c_str());
-        for (size_t i = dirs.size(); i-- > 0;)
-            rmdir(dirs[i].c_str());
-        rmdir(dir.c_str());
-    }
+const char *fx_dir(void);
+char *fx_path(const char *name);
+char *fx_write(const char *name, const char *content);
+void fx_subdir(const char *name);
+char *fx_copy_in(const char *name, const char *src);
+char *read_text(const char *path);
 
-    std::string subdir(const std::string &name)
-    {
-        std::string p = dir + "/" + name;
-        mkdir(p.c_str(), 0755);
-        dirs.push_back(p);
-        return p;
-    }
-
-    std::string path(const std::string &name)
-    {
-        std::string p = dir + "/" + name;
-        files.push_back(p);
-        return p;
-    }
-
-    std::string write(const std::string &name, const std::string &content)
-    {
-        std::string p = path(name);
-        FILE *f = fopen(p.c_str(), "w");
-        fputs(content.c_str(), f);
-        fclose(f);
-        return p;
-    }
-
-    std::string copy_in(const std::string &name, const std::string &src)
-    {
-        std::string content;
-        char buf[256];
-        FILE *f = fopen(src.c_str(), "r");
-        while (f && fgets(buf, sizeof(buf), f))
-            content += buf;
-        if (f)
-            fclose(f);
-        return write(name, content);
-    }
-};
-
-inline std::string read_text(const std::string &path)
+typedef struct
 {
-    std::string s;
-    char b[512];
-    FILE *f = fopen(path.c_str(), "r");
-    while (f && fgets(b, sizeof(b), f))
-        s += b;
-    if (f)
-        fclose(f);
-    return s;
-}
+    rein_config_t *cfg;
+    int ok;
+} loaded_t;
 
-inline std::string cstr(const char *s)
-{
-    return s ? s : "<null>";
-}
+loaded_t load_config(const char *text, int usage_async);
+#define load(text) load_config((text), 0)
 
-struct loaded_config
-{
-    rein_fixture fx;
-    rein_config_t *cfg = nullptr;
-    bool ok = false;
+#define ASSERT_STR(expected, actual) TEST_ASSERT_EQUAL_STRING((expected), (actual))
+#define ASSERT_INT(expected, actual) TEST_ASSERT_EQUAL_INT((expected), (actual))
+#define ASSERT_CONTAINS(text, part) TEST_ASSERT(strstr((text), (part)) != NULL)
+#define ASSERT_NOT_CONTAINS(text, part) TEST_ASSERT(strstr((text), (part)) == NULL)
 
-    explicit loaded_config(const std::string &text, bool usage_async = false)
-    {
-        std::string p = fx.write("main.rein", text);
-        cfg = rein_alloc();
-        ok = rein_parse(cfg, p.c_str(), usage_async) != 0;
-        rein_wait(cfg);
-    }
+#define ASSERT_STRINGS(arr, ...)                                                                   \
+    do                                                                                             \
+    {                                                                                              \
+        const char *expected_[] = {__VA_ARGS__};                                                   \
+        size_t count_ = sizeof(expected_) / sizeof(expected_[0]);                                  \
+        TEST_ASSERT_NOT_NULL(arr);                                                                 \
+        for (size_t i_ = 0; i_ < count_; ++i_)                                                     \
+        {                                                                                          \
+            TEST_ASSERT_NOT_NULL((arr)[i_]);                                                       \
+            ASSERT_STR(expected_[i_], (arr)[i_]);                                                  \
+        }                                                                                          \
+        TEST_ASSERT_NULL((arr)[count_]);                                                           \
+    } while (0)
 
-    ~loaded_config()
-    {
-        rein_destroy(cfg);
-    }
-
-    std::string str(const char *sec, const char *key, const char *fallback = "")
-    {
-        return rein_get(cfg, sec, key, fallback);
-    }
-};
+#endif
