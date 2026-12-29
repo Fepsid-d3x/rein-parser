@@ -211,7 +211,7 @@ TEST(escapes_writer_round_trip__load_save_of_a_file_with_escapes_reads_back_the_
                               "unk   = \"C:\\dir\\file\"\n");
     const char *out = fx_path("out.rein");
 
-    rein_document_t *doc = calloc(1, sizeof(rein_document_t));
+    rein_document_t *doc = rein_doc_create_new_config(NULL, false);
     TEST_ASSERT(rein_doc_load(doc, in));
     TEST_ASSERT(rein_doc_save_as(doc, out));
     rein_doc_free(doc);

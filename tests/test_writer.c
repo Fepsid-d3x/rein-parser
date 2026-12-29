@@ -81,7 +81,7 @@ TEST(writer_api__load_edit_and_save_an_existing_file)
                                "[Obsolete]\n"
                                "x = 1\n");
 
-    rein_document_t *doc = calloc(1, sizeof(rein_document_t));
+    rein_document_t *doc = rein_doc_create_new_config(NULL, false);
     TEST_ASSERT(rein_doc_load(doc, src));
 
     rein_doc_add_value(doc, "App", "port", "8080", "");

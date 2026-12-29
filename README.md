@@ -96,7 +96,7 @@ float backoff[8];
 int n = rein_get_float_array(cfg, "Server", "backoff_times", ';', backoff, 8);
 ```
 
-`rein_get_array` returns a NULL-terminated `char **` (one `malloc` block) with every item trimmed and empty items dropped. It returns `NULL` if there is nothing to return. Release it with `rein_array_free`:
+`rein_get_array` returns a NULL-terminated `char **` (one block from `REIN_MALLOC`) with every item trimmed and empty items dropped. It returns `NULL` if there is nothing to return. Release it with `rein_array_free`:
 
 ```c
 int t = 0;
@@ -300,7 +300,37 @@ All functions live in `rein.h`. Define `REIN_IMPLEMENTATION` in one translation 
 | `rein_doc_set_section_parent(doc, section, parent)` | write the section as `[section : [parent]]` |
 | `rein_doc_save(doc)` / `rein_doc_save_as(doc, path)` | write to file, `1` on success |
 | `rein_doc_load(doc, path)` | load an existing file for editing |
-| `rein_doc_free(doc)` | `rein_doc_clear` + `free`, for documents from `rein_doc_create_new_config` |
+| `rein_doc_free(doc)` | `rein_doc_clear` + `REIN_FREE`, for documents from `rein_doc_create_new_config` |
+
+### Custom allocators and logging
+
+You can plug in your own allocator and logger. Define the macros before including `rein.h` in the file that has `REIN_IMPLEMENTATION`:
+
+```c
+#include "my_alloc.h"   // declares my_malloc, my_realloc, my_free, my_log
+
+#define REIN_MALLOC(size)     my_malloc(size)
+#define REIN_REALLOC(p, size) my_realloc((p), (size))
+#define REIN_FREE(p)          my_free(p)
+#define REIN_LOG(...)         my_log(__VA_ARGS__)
+
+#define REIN_IMPLEMENTATION
+#include "rein.h"
+```
+
+| Macro | Default | Notes |
+|---|---|---|
+| `REIN_MALLOC(size)` | `malloc` | returns `NULL` on failure |
+| `REIN_CALLOC(n, size)` | `calloc` | optional: if only `REIN_MALLOC` is replaced, it is `REIN_MALLOC` + `memset` |
+| `REIN_REALLOC(p, size)` | `realloc` | must accept `p == NULL` |
+| `REIN_FREE(p)` | `free` | must accept `NULL` |
+| `REIN_LOG(fmt, ...)` | `stderr` with a `[rein]: ` prefix | `printf`-style, messages have no trailing newline |
+
+- Replace `REIN_MALLOC`, `REIN_REALLOC` and `REIN_FREE` together: a block from one heap must not be freed by another.
+- With `usage_async` the hooks are called from the worker thread, so they must be thread-safe.
+- Free library results with the library (`rein_array_free`, `rein_destroy`, `rein_doc_free`), not with `free`.
+- On Unix, saving calls `realpath`, which allocates with the libc `malloc` internally; that block is released right away with `free`.
+- To silence the library: `#define REIN_LOG(...) ((void)0)`.
 
 ### Memory and limits
 

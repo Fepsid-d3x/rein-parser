@@ -96,7 +96,7 @@ float backoff[8];
 int n = rein_get_float_array(cfg, "Server", "backoff_times", ';', backoff, 8);
 ```
 
-`rein_get_array` возвращает `char **`, завершённый `NULL` (один блок `malloc`); каждый элемент обрезан по краям от пробелов, пустые элементы отбрасываются. Если вернуть нечего, результат - `NULL`. Освобождайте через `rein_array_free`:
+`rein_get_array` возвращает `char **`, завершённый `NULL` (один блок от `REIN_MALLOC`); каждый элемент обрезан по краям от пробелов, пустые элементы отбрасываются. Если вернуть нечего, результат - `NULL`. Освобождайте через `rein_array_free`:
 
 ```c
 int t = 0;
@@ -300,7 +300,37 @@ rein_doc_free(doc);
 | `rein_doc_set_section_parent(doc, section, parent)` | записать секцию как `[section : [parent]]` |
 | `rein_doc_save(doc)` / `rein_doc_save_as(doc, path)` | запись в файл, `1` при успехе |
 | `rein_doc_load(doc, path)` | загрузить существующий файл для редактирования |
-| `rein_doc_free(doc)` | `rein_doc_clear` + `free`, для документов из `rein_doc_create_new_config` |
+| `rein_doc_free(doc)` | `rein_doc_clear` + `REIN_FREE`, для документов из `rein_doc_create_new_config` |
+
+### Свои аллокаторы и логирование
+
+Можно поставить свой аллокатор и свой логгер. Определите макросы до подключения `rein.h` в том файле, где стоит `REIN_IMPLEMENTATION`:
+
+```c
+#include "my_alloc.h"   // объявляет my_malloc, my_realloc, my_free, my_log
+
+#define REIN_MALLOC(size)     my_malloc(size)
+#define REIN_REALLOC(p, size) my_realloc((p), (size))
+#define REIN_FREE(p)          my_free(p)
+#define REIN_LOG(...)         my_log(__VA_ARGS__)
+
+#define REIN_IMPLEMENTATION
+#include "rein.h"
+```
+
+| Макрос | По умолчанию | Примечания |
+|---|---|---|
+| `REIN_MALLOC(size)` | `malloc` | при ошибке возвращает `NULL` |
+| `REIN_CALLOC(n, size)` | `calloc` | необязателен: если заменён только `REIN_MALLOC`, это `REIN_MALLOC` + `memset` |
+| `REIN_REALLOC(p, size)` | `realloc` | должен принимать `p == NULL` |
+| `REIN_FREE(p)` | `free` | должен принимать `NULL` |
+| `REIN_LOG(fmt, ...)` | `stderr` с префиксом `[rein]: ` | формат как у `printf`, сообщения без перевода строки в конце |
+
+- Заменяйте `REIN_MALLOC`, `REIN_REALLOC` и `REIN_FREE` вместе: блок из одной кучи нельзя освобождать другой.
+- При `usage_async` эти функции вызываются из фонового потока, поэтому должны быть потокобезопасными.
+- Результаты библиотеки освобождайте средствами библиотеки (`rein_array_free`, `rein_destroy`, `rein_doc_free`), а не через `free`.
+- На Unix при сохранении вызывается `realpath`, который внутри выделяет память через libc `malloc`; этот блок сразу освобождается через `free`.
+- Чтобы отключить сообщения: `#define REIN_LOG(...) ((void)0)`.
 
 ### Память и ограничения
 

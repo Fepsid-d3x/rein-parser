@@ -63,6 +63,7 @@
 #include <stdint.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdarg.h>
 
 #if __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
 #include <stdatomic.h>
@@ -100,6 +101,28 @@
 #ifdef __cplusplus
 extern "C"
 {
+#endif
+
+#ifndef REIN_CALLOC
+#ifdef REIN_MALLOC
+#define REIN__DEFAULT_CALLOC
+#define REIN_CALLOC(n, size) rein__calloc((n), (size))
+#else
+#define REIN_CALLOC(n, size) calloc((n), (size))
+#endif
+#endif
+#ifndef REIN_MALLOC
+#define REIN_MALLOC(size) malloc(size)
+#endif
+#ifndef REIN_REALLOC
+#define REIN_REALLOC(p, size) realloc((p), (size))
+#endif
+#ifndef REIN_FREE
+#define REIN_FREE(p) free(p)
+#endif
+#ifndef REIN_LOG
+#define REIN__DEFAULT_LOG
+#define REIN_LOG(...) rein__log(__VA_ARGS__)
 #endif
 
 #ifndef REIN_MAX_INCLUDE_DEPTH
@@ -346,9 +369,34 @@ extern "C"
     extern char *(realpath)(const char *, char *);
 #endif
 
+#ifdef REIN__DEFAULT_LOG
+    static void rein__log(const char *fmt, ...)
+    {
+        fprintf(stderr, "[rein]: ");
+
+        va_list args;
+        va_start(args, fmt);
+        vfprintf(stderr, fmt, args);
+        va_end(args);
+        fprintf(stderr, "\n");
+    }
+#endif
+
+#ifdef REIN__DEFAULT_CALLOC
+    static void *rein__calloc(size_t n, size_t size)
+    {
+        if (size && n > SIZE_MAX / size)
+            return NULL;
+        void *p = REIN_MALLOC(n * size);
+        if (p)
+            memset(p, 0, n * size);
+        return p;
+    }
+#endif
+
     static char *rein__dupn(const char *s, size_t n)
     {
-        char *p = (char *)malloc(n + 1);
+        char *p = (char *)REIN_MALLOC(n + 1);
         if (!p)
             return NULL;
         memcpy(p, s, n);
@@ -368,7 +416,7 @@ extern "C"
         int nc = *cap ? *cap * 2 : 8;
         if (nc <= *cap || (size_t)nc > SIZE_MAX / elem)
             return NULL;
-        void *n = realloc(arr, (size_t)nc * elem);
+        void *n = REIN_REALLOC(arr, (size_t)nc * elem);
         if (!n)
             return NULL;
         *cap = nc;
@@ -386,7 +434,8 @@ extern "C"
             size_t cap = need > REIN_ARENA_CHUNK ? need : REIN_ARENA_CHUNK;
             if (cap > SIZE_MAX - sizeof(rein_arena_chunk_t))
                 return NULL;
-            rein_arena_chunk_t *nc = (rein_arena_chunk_t *)malloc(sizeof(rein_arena_chunk_t) + cap);
+            rein_arena_chunk_t *nc =
+                (rein_arena_chunk_t *)REIN_MALLOC(sizeof(rein_arena_chunk_t) + cap);
             if (!nc)
                 return NULL;
             nc->cap = cap;
@@ -416,7 +465,7 @@ extern "C"
         while (c)
         {
             rein_arena_chunk_t *next = c->next;
-            free(c);
+            REIN_FREE(c);
             c = next;
         }
         a->head = NULL;
@@ -452,7 +501,7 @@ extern "C"
             }
             cap *= 2;
         }
-        char *nd = (char *)realloc(b->d, cap);
+        char *nd = (char *)REIN_REALLOC(b->d, cap);
         if (!nd)
         {
             b->failed = true;
@@ -497,7 +546,7 @@ extern "C"
 
     static void rein__buf_free(rein_buf_t *b)
     {
-        free(b->d);
+        REIN_FREE(b->d);
         b->d = NULL;
         b->len = b->cap = 0;
     }
@@ -699,7 +748,7 @@ extern "C"
     static bool
     rein__map_rebuild(rein_hmap_t *m, uint32_t newcap, int count, const void *ctx, rein_keyfn_t kf)
     {
-        uint32_t *slots = (uint32_t *)calloc(newcap, sizeof(uint32_t));
+        uint32_t *slots = (uint32_t *)REIN_CALLOC(newcap, sizeof(uint32_t));
         if (!slots)
             return false;
         uint32_t mask = newcap - 1;
@@ -711,7 +760,7 @@ extern "C"
                 h = (h + 1) & mask;
             slots[h] = (uint32_t)i + 1;
         }
-        free(m->slots);
+        REIN_FREE(m->slots);
         m->slots = slots;
         m->cap = newcap;
         return true;
@@ -824,7 +873,7 @@ extern "C"
         }
         cfg->sections = (rein_section_t **)g;
 
-        s = (rein_section_t *)calloc(1, sizeof(rein_section_t));
+        s = (rein_section_t *)REIN_CALLOC(1, sizeof(rein_section_t));
         if (!s)
         {
             cfg->oom = true;
@@ -833,7 +882,7 @@ extern "C"
         s->name = rein__arena_str(&cfg->arena, name, strlen(name));
         if (!s->name)
         {
-            free(s);
+            REIN_FREE(s);
             cfg->oom = true;
             return NULL;
         }
@@ -942,11 +991,10 @@ extern "C"
                             }
                         }
                     }
-                    free(tmp);
+                    REIN_FREE(tmp);
 
                     if (!resolved && !is_sysenv)
-                        fprintf(
-                            stderr, "rein parser: unresolved variable ${%.*s}\n", (int)nlen, name);
+                        REIN_LOG("unresolved variable ${%.*s}", (int)nlen, name);
 
                     if (resolved)
                         rein__buf_addn(out, resolved, strlen(resolved));
@@ -980,12 +1028,12 @@ extern "C"
         int n = cfg->section_count;
         if (n == 0)
             return;
-        unsigned char *state = (unsigned char *)calloc((size_t)n, 1);
-        int *stack = (int *)malloc((size_t)n * sizeof(int));
+        unsigned char *state = (unsigned char *)REIN_CALLOC((size_t)n, 1);
+        int *stack = (int *)REIN_MALLOC((size_t)n * sizeof(int));
         if (!state || !stack)
         {
-            free(state);
-            free(stack);
+            REIN_FREE(state);
+            REIN_FREE(stack);
             cfg->oom = true;
             return;
         }
@@ -1010,25 +1058,20 @@ extern "C"
                 int p = rein__find_section_idx(cfg, s->parent, strlen(s->parent));
                 if (p < 0)
                 {
-                    fprintf(stderr,
-                            "rein parser: section '%s' inherits unknown section '%s'\n",
-                            s->name,
-                            s->parent);
+                    REIN_LOG("section '%s' inherits unknown section '%s'", s->name, s->parent);
                     cur = -1;
                     break;
                 }
                 if (p == cur)
                 {
-                    fprintf(stderr, "rein parser: section '%s' inherits from itself\n", s->name);
+                    REIN_LOG("section '%s' inherits from itself", s->name);
                     cur = -1;
                     break;
                 }
                 cur = p;
             }
             if (cur >= 0 && state[cur] == 1)
-                fprintf(stderr,
-                        "rein parser: inheritance cycle at section '%s'\n",
-                        cfg->sections[cur]->name);
+                REIN_LOG("inheritance cycle at section '%s'", cfg->sections[cur]->name);
 
             // ancestors first, so every parent is already complete when its child merges it //
             for (int k = sp - 1; k >= 0 && !cfg->oom; --k)
@@ -1043,8 +1086,8 @@ extern "C"
                 state[stack[k]] = 2;
             }
         }
-        free(state);
-        free(stack);
+        REIN_FREE(state);
+        REIN_FREE(stack);
     }
 
     typedef struct rein_src_t
@@ -1257,14 +1300,14 @@ extern "C"
         if (depth > REIN_MAX_INCLUDE_DEPTH)
         {
             // a include loop is reported but is not a parse failure //
-            fprintf(stderr, "rein parser: @include depth limit reached at: %s\n", path);
+            REIN_LOG("@include depth limit reached at: %s", path);
             return 1;
         }
 
         rein_src_t src;
         if (!rein__src_open(&src, path))
         {
-            fprintf(stderr, "rein parser: Failed to open: %s\n", path);
+            REIN_LOG("failed to open: %s", path);
             return 0;
         }
 
@@ -1387,7 +1430,7 @@ extern "C"
                     char resolved[4096];
                     if (!cfg->include_resolver(base_dir, inc, resolved, sizeof(resolved)))
                     {
-                        fprintf(stderr, "rein parser: @include rejected: %s\n", inc);
+                        REIN_LOG("@include rejected: %s", inc);
                         ok = 0;
                         continue;
                     }
@@ -1401,15 +1444,16 @@ extern "C"
                 }
                 else
                 {
-                    // absolute include paths are used as they are, others are relative to this file //
+                    // absolute include paths are used as they are, others are relative to this file
+                    // //
                     bool is_abs = inc[0] == '/';
-    #ifdef _WIN32
+#ifdef _WIN32
                     if (inc[0] == '\\' || (isalpha((unsigned char)inc[0]) && inc[1] == ':'))
                         is_abs = true;
-    #endif
+#endif
                     size_t bl = is_abs ? 0 : strlen(base_dir);
                     size_t il = strlen(inc);
-                    inc_path = (char *)malloc(bl + il + 1);
+                    inc_path = (char *)REIN_MALLOC(bl + il + 1);
                     if (!inc_path)
                     {
                         cfg->oom = true;
@@ -1421,7 +1465,7 @@ extern "C"
                 }
                 if (!rein__parse_file(cfg, inc_path, depth + 1))
                     ok = 0;
-                free(inc_path);
+                REIN_FREE(inc_path);
                 continue;
             }
 
@@ -1542,10 +1586,7 @@ extern "C"
         // ... but an unterminated raw string is a syntax error //
         if (in_raw)
         {
-            fprintf(stderr,
-                    "rein parser: unterminated raw string for key '%s' in %s\n",
-                    rein__buf_str(&raw_key),
-                    path);
+            REIN_LOG("unterminated raw string for key '%s' in %s", rein__buf_str(&raw_key), path);
             ok = 0;
         }
 
@@ -1554,7 +1595,7 @@ extern "C"
         rein__buf_free(&ml_val);
         rein__buf_free(&raw_key);
         rein__buf_free(&raw_val);
-        free(base_dir);
+        REIN_FREE(base_dir);
         rein__src_close(&src);
         if (cfg->oom)
             ok = 0;
@@ -1576,7 +1617,7 @@ extern "C"
             rein__resolve_inheritance(cfg);
         if (cfg->oom)
         {
-            fprintf(stderr, "rein parser: out of memory parsing: %s\n", path);
+            REIN_LOG("out of memory parsing: %s", path);
             ok = 0;
         }
         REIN_ASTORE(cfg->_async_ok, ok);
@@ -1589,8 +1630,8 @@ extern "C"
     {
         rein_async_ctx_t *ctx = (rein_async_ctx_t *)arg;
         rein__parse_all(ctx->cfg, ctx->path);
-        free(ctx->path);
-        free(ctx);
+        REIN_FREE(ctx->path);
+        REIN_FREE(ctx);
         return NULL;
     }
 #elif defined(REIN_HAS_WINTHREADS)
@@ -1598,8 +1639,8 @@ extern "C"
     {
         rein_async_ctx_t *ctx = (rein_async_ctx_t *)arg;
         rein__parse_all(ctx->cfg, ctx->path);
-        free(ctx->path);
-        free(ctx);
+        REIN_FREE(ctx->path);
+        REIN_FREE(ctx);
         return 0;
     }
 #endif
@@ -1618,14 +1659,14 @@ extern "C"
             return rein__parse_all(cfg, path);
 
 #if defined(REIN_HAS_PTHREAD) || defined(REIN_HAS_WINTHREADS)
-        rein_async_ctx_t *ctx = (rein_async_ctx_t *)malloc(sizeof(rein_async_ctx_t));
+        rein_async_ctx_t *ctx = (rein_async_ctx_t *)REIN_MALLOC(sizeof(rein_async_ctx_t));
         if (!ctx)
             return rein__parse_all(cfg, path);
         ctx->cfg = cfg;
         ctx->path = rein__dup(path);
         if (!ctx->path)
         {
-            free(ctx);
+            REIN_FREE(ctx);
             return rein__parse_all(cfg, path);
         }
         cfg->_async_joined = false;
@@ -1637,8 +1678,8 @@ extern "C"
 #endif
         {
             cfg->_async_joined = true;
-            free(ctx->path);
-            free(ctx);
+            REIN_FREE(ctx->path);
+            REIN_FREE(ctx);
             return rein__parse_all(cfg, path);
         }
         return 1;
@@ -1670,8 +1711,8 @@ extern "C"
 
     static void rein__release_section(rein_section_t *s)
     {
-        free(s->entries);
-        free(s->map.slots);
+        REIN_FREE(s->entries);
+        REIN_FREE(s->map.slots);
     }
 
     void rein_free(rein_config_t *cfg)
@@ -1682,10 +1723,10 @@ extern "C"
         for (int i = 0; i < cfg->section_count; ++i)
         {
             rein__release_section(cfg->sections[i]);
-            free(cfg->sections[i]);
+            REIN_FREE(cfg->sections[i]);
         }
-        free(cfg->sections);
-        free(cfg->section_map.slots);
+        REIN_FREE(cfg->sections);
+        REIN_FREE(cfg->section_map.slots);
         rein__release_section(&cfg->vars);
         rein__arena_free(&cfg->arena);
         rein_include_resolver_t resolver = cfg->include_resolver;
@@ -1695,9 +1736,9 @@ extern "C"
 
     rein_config_t *rein_alloc(void)
     {
-        rein_config_t *cfg = (rein_config_t *)calloc(1, sizeof(rein_config_t));
+        rein_config_t *cfg = (rein_config_t *)REIN_CALLOC(1, sizeof(rein_config_t));
         if (!cfg)
-            fprintf(stderr, "[REIN Parser]: out of memory\n");
+            REIN_LOG("out of memory");
         return cfg;
     }
 
@@ -1706,7 +1747,7 @@ extern "C"
         if (!cfg)
             return;
         rein_free(cfg);
-        free(cfg);
+        REIN_FREE(cfg);
     }
 
     const char *
@@ -1805,7 +1846,7 @@ extern "C"
     {
         if (n <= 0)
             return NULL;
-        char **arr = (char **)malloc(sizeof(char *) * ((size_t)n + 1) + total);
+        char **arr = (char **)REIN_MALLOC(sizeof(char *) * ((size_t)n + 1) + total);
         if (!arr)
             return NULL;
         char *dst = (char *)(arr + n + 1);
@@ -1841,7 +1882,7 @@ extern "C"
         if (n == 0)
             return NULL;
 
-        rein__slice_t *sl = (rein__slice_t *)malloc(sizeof(rein__slice_t) * (size_t)n);
+        rein__slice_t *sl = (rein__slice_t *)REIN_MALLOC(sizeof(rein__slice_t) * (size_t)n);
         if (!sl)
             return NULL;
         p = v;
@@ -1851,7 +1892,7 @@ extern "C"
             sl[i].n = il;
         }
         char **arr = rein__pack_slices(sl, n, total);
-        free(sl);
+        REIN_FREE(sl);
         if (arr && out_count)
             *out_count = n;
         return arr;
@@ -1859,7 +1900,7 @@ extern "C"
 
     void rein_array_free(char **arr)
     {
-        free(arr);
+        REIN_FREE(arr);
     }
 
     int rein_get_float_array(const rein_config_t *cfg,
@@ -2020,7 +2061,7 @@ extern "C"
                 void *g = rein__grow(sl, n, &cap, sizeof(rein__slice_t));
                 if (!g)
                 {
-                    free(sl);
+                    REIN_FREE(sl);
                     return NULL;
                 }
                 sl = (rein__slice_t *)g;
@@ -2032,7 +2073,7 @@ extern "C"
         }
 
         char **arr = rein__pack_slices(sl, n, total);
-        free(sl);
+        REIN_FREE(sl);
         if (arr && out_count)
             *out_count = n;
         return arr;
@@ -2053,13 +2094,13 @@ extern "C"
             level_count = 0;
         size_t len = rein__composed_len(key, levels, level_count);
         char sbuf[256]; // fast path only: longer keys go to the heap //
-        char *composite = len < sizeof(sbuf) ? sbuf : (char *)malloc(len + 1);
+        char *composite = len < sizeof(sbuf) ? sbuf : (char *)REIN_MALLOC(len + 1);
         if (!composite)
             return fallback;
         rein__compose(composite, key, levels, level_count);
         const char *r = rein_get(cfg, section, composite, fallback);
         if (composite != sbuf)
-            free(composite);
+            REIN_FREE(composite);
         return r;
     }
 
@@ -2081,17 +2122,17 @@ extern "C"
     {
         if (!src)
         {
-            free(*dst);
+            REIN_FREE(*dst);
             *dst = NULL;
             return true;
         }
         char *n = rein__dup(src);
         if (!n)
         {
-            fprintf(stderr, "[REIN Writer]: out of memory\n");
+            REIN_LOG("out of memory");
             return false;
         }
-        free(*dst);
+        REIN_FREE(*dst);
         *dst = n;
         return true;
     }
@@ -2168,26 +2209,26 @@ extern "C"
 
     static void rein__doc_entry_free(rein_doc_entry_t *e)
     {
-        free(e->key);
-        free(e->value);
-        free(e->comment);
+        REIN_FREE(e->key);
+        REIN_FREE(e->value);
+        REIN_FREE(e->comment);
     }
 
     static void rein__doc_section_free(rein_doc_section_t *s)
     {
         for (int i = 0; i < s->entry_count; ++i)
             rein__doc_entry_free(&s->entries[i]);
-        free(s->entries);
-        free(s->name);
-        free(s->parent);
-        free(s->comment);
+        REIN_FREE(s->entries);
+        REIN_FREE(s->name);
+        REIN_FREE(s->parent);
+        REIN_FREE(s->comment);
     }
 
     static void rein__directive_free(rein_directive_t *d)
     {
-        free(d->operand);
-        free(d->value);
-        free(d->comment);
+        REIN_FREE(d->operand);
+        REIN_FREE(d->value);
+        REIN_FREE(d->comment);
     }
 
     // the returned pointer is only valid until the next section is added //
@@ -2215,7 +2256,7 @@ extern "C"
             doc->sections, doc->section_count, &doc->section_cap, sizeof(rein_doc_section_t));
         if (!g)
         {
-            fprintf(stderr, "[REIN Writer]: out of memory\n");
+            REIN_LOG("out of memory");
             return NULL;
         }
         doc->sections = (rein_doc_section_t *)g;
@@ -2236,7 +2277,7 @@ extern "C"
             doc->directives, doc->directive_count, &doc->directive_cap, sizeof(rein_directive_t));
         if (!g)
         {
-            fprintf(stderr, "[REIN Writer]: out of memory\n");
+            REIN_LOG("out of memory");
             return NULL;
         }
         doc->directives = (rein_directive_t *)g;
@@ -2252,11 +2293,11 @@ extern "C"
             return;
         for (int i = 0; i < doc->directive_count; ++i)
             rein__directive_free(&doc->directives[i]);
-        free(doc->directives);
+        REIN_FREE(doc->directives);
         for (int i = 0; i < doc->section_count; ++i)
             rein__doc_section_free(&doc->sections[i]);
-        free(doc->sections);
-        free(doc->path);
+        REIN_FREE(doc->sections);
+        REIN_FREE(doc->path);
         memset(doc, 0, sizeof(*doc));
     }
 
@@ -2269,10 +2310,10 @@ extern "C"
 
     rein_document_t *rein_doc_create_new_config(const char *path, bool usage_async)
     {
-        rein_document_t *doc = (rein_document_t *)calloc(1, sizeof(rein_document_t));
+        rein_document_t *doc = (rein_document_t *)REIN_CALLOC(1, sizeof(rein_document_t));
         if (!doc)
         {
-            fprintf(stderr, "[REIN Writer]: out of memory\n");
+            REIN_LOG("out of memory");
             return NULL;
         }
         if (path)
@@ -2286,7 +2327,7 @@ extern "C"
         if (!doc)
             return;
         rein_doc_clear(doc);
-        free(doc);
+        REIN_FREE(doc);
     }
 
     void rein_doc_add_include(rein_document_t *doc, const char *inc_path, const char *comment)
@@ -2388,7 +2429,7 @@ extern "C"
             rein__grow(sec->entries, sec->entry_count, &sec->entry_cap, sizeof(rein_doc_entry_t));
         if (!g)
         {
-            fprintf(stderr, "[REIN Writer]: out of memory\n");
+            REIN_LOG("out of memory");
             return;
         }
         sec->entries = (rein_doc_entry_t *)g;
@@ -2517,7 +2558,7 @@ extern "C"
     {
 #if defined(REIN_HAS_MMAP)
         size_t n = strlen(file_path);
-        char *dir = (char *)malloc(n + 2);
+        char *dir = (char *)REIN_MALLOC(n + 2);
         if (!dir)
             return;
         memcpy(dir, file_path, n + 1);
@@ -2541,7 +2582,7 @@ extern "C"
             fsync(fd);
             close(fd);
         }
-        free(dir);
+        REIN_FREE(dir);
 #else
         (void)file_path;
 #endif
@@ -2551,21 +2592,32 @@ extern "C"
     {
         if (!doc || !path || !*path)
         {
-            fprintf(stderr, "rein writer: no path to save to\n");
+            REIN_LOG("no path to save to");
             return 0;
         }
 
         char *target = NULL;
 #if defined(REIN_HAS_MMAP)
-        target = realpath(path, NULL); // NULL while the file does not exist yet //
+        char *resolved = realpath(path, NULL); // NULL while the file does not exist yet //
+        if (resolved)
+        {
+            // realpath uses the libc heap, so copy into ours and use plain free //
+            target = rein__dup(resolved);
+            free(resolved);
+            if (!target)
+            {
+                REIN_LOG("out of memory");
+                return 0;
+            }
+        }
 #endif
         const char *dest = target ? target : path;
         size_t tmp_cap = strlen(dest) + 64;
-        char *tmp = (char *)malloc(tmp_cap);
+        char *tmp = (char *)REIN_MALLOC(tmp_cap);
         if (!tmp)
         {
-            free(target);
-            fprintf(stderr, "[REIN Writer]: out of memory\n");
+            REIN_FREE(target);
+            REIN_LOG("out of memory");
             return 0;
         }
 
@@ -2582,9 +2634,9 @@ extern "C"
         }
         if (!f)
         {
-            fprintf(stderr, "rein writer: failed to create a temporary file next to: %s\n", dest);
-            free(tmp);
-            free(target);
+            REIN_LOG("failed to create a temporary file next to: %s", dest);
+            REIN_FREE(tmp);
+            REIN_FREE(target);
             return 0;
         }
 
@@ -2620,14 +2672,13 @@ extern "C"
         if (!ok)
         {
             remove(tmp);
-            fprintf(
-                stderr, "rein writer: failed to save %s (the previous file is untouched)\n", dest);
+            REIN_LOG("failed to save %s (the previous file is untouched)", dest);
         }
         else
             rein__sync_dir(dest);
 
-        free(tmp);
-        free(target);
+        REIN_FREE(tmp);
+        REIN_FREE(target);
         return ok;
     }
 
@@ -2689,7 +2740,7 @@ extern "C"
         char *path_copy = rein__dup(path);
         if (!path_copy)
         {
-            fprintf(stderr, "[REIN Writer]: out of memory\n");
+            REIN_LOG("out of memory");
             return 0;
         }
         rein_doc_clear(doc);
@@ -2698,7 +2749,7 @@ extern "C"
         FILE *f = fopen(path_copy, "r");
         if (!f)
         {
-            fprintf(stderr, "rein writer: failed to open: %s\n", path_copy);
+            REIN_LOG("failed to open: %s", path_copy);
             return 0;
         }
 
@@ -2746,10 +2797,9 @@ extern "C"
                 if (!in_header && !warned_hoist)
                 {
                     warned_hoist = 1;
-                    fprintf(stderr,
-                            "rein writer: @include/@set after the first section are moved above it "
-                            "on save: %s\n",
-                            path_copy);
+                    REIN_LOG("@include/@set after the first section are moved above it "
+                             "on save: %s",
+                             path_copy);
                 }
                 rein_doc_add_include(doc, inc, NULL);
                 continue;
@@ -2766,10 +2816,9 @@ extern "C"
                     if (!in_header && !warned_hoist)
                     {
                         warned_hoist = 1;
-                        fprintf(stderr,
-                                "rein writer: @include/@set after the first section are moved "
-                                "above it on save: %s\n",
-                                path_copy);
+                        REIN_LOG("@include/@set after the first section are moved "
+                                 "above it on save: %s",
+                                 path_copy);
                     }
                     rein_doc_add_global_var(doc, name, val, NULL);
                 }
@@ -2866,7 +2915,7 @@ extern "C"
 
         int ok = !(line.failed || more.failed || acc.failed || current_section.failed);
         if (!ok)
-            fprintf(stderr, "[REIN Writer]: out of memory loading: %s\n", path_copy);
+            REIN_LOG("out of memory loading: %s", path_copy);
 
         rein__buf_free(&line);
         rein__buf_free(&more);
@@ -2890,15 +2939,15 @@ extern "C"
         if (level_count < 0)
             level_count = 0;
         size_t len = rein__composed_len(key, levels, level_count);
-        char *composite = (char *)malloc(len + 1);
+        char *composite = (char *)REIN_MALLOC(len + 1);
         if (!composite)
         {
-            fprintf(stderr, "[REIN Writer]: out of memory\n");
+            REIN_LOG("out of memory");
             return;
         }
         rein__compose(composite, key, levels, level_count);
         rein_doc_add_value(doc, section, composite, value, comment);
-        free(composite);
+        REIN_FREE(composite);
     }
 
     void rein_doc_add_subkey_value(rein_document_t *doc,
@@ -2923,12 +2972,12 @@ extern "C"
             return;
         const char *lv[1] = {subkey};
         size_t len = rein__composed_len(key, lv, 1);
-        char *composite = (char *)malloc(len + 1);
+        char *composite = (char *)REIN_MALLOC(len + 1);
         if (!composite)
             return;
         rein__compose(composite, key, lv, 1);
         rein_doc_remove_value(doc, section, composite);
-        free(composite);
+        REIN_FREE(composite);
     }
 
 #endif
